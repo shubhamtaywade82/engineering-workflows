@@ -1,0 +1,108 @@
+# Reusable Node.js CI. A repository's own workflow owns the triggers, the concurrency group and any path
+# filters, and calls this file. This file declares only workflow_call, so it cannot run on its own.
+#
+# Failure semantics: every matrix leg runs to completion (fail-fast is off), and any failing step fails its
+# job. Nothing in this file skips a check. The verify command is the caller's single proof of the change.
+# Contract: docs/CONTRACTS.md, section A.
+
+name: Reusable Node CI
+
+on:
+  workflow_call:
+    inputs:
+      node-versions:
+        description: 'JSON array of Node.js versions to test, for example ["22","24"]'
+        required: false
+        default: '["22","24"]'
+        type: string
+      package-manager:
+        description: 'Package manager: npm or pnpm'
+        required: false
+        default: npm
+        type: string
+      pnpm-version:
+        description: 'pnpm version. Required when package-manager is pnpm'
+        required: false
+        default: ''
+        type: string
+      install-command:
+        description: 'Dependency install command. Empty uses npm ci, or a frozen-lockfile pnpm install'
+        required: false
+        default: ''
+        type: string
+      verify-command:
+        description: 'The command that proves the change. Chain lint, typecheck and tests with &&'
+        required: false
+        default: 'npm test'
+        type: string
+      working-directory:
+        description: 'Directory that holds package.json'
+        required: false
+        default: '.'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify (node ${{ matrix.node-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: ${{ fromJSON(inputs.node-versions) }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Refuse pnpm without a version
+        if: inputs.package-manager == 'pnpm' && inputs.pnpm-version == ''
+        run: |
+          echo "::error::package-manager is pnpm, so pnpm-version must be set"
+          exit 1
+
+      - name: Check out the commit under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up pnpm
+        if: inputs.package-manager == 'pnpm'
+        uses: pnpm/action-setup@5eea8caf49c844361c1e9ddc1324e179c54b58e9
+        with:
+          version: ${{ inputs.pnpm-version }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: ${{ inputs.package-manager }}
+
+      - name: Install dependencies
+        env:
+          INSTALL_COMMAND: ${{ inputs.install-command }}
+          PACKAGE_MANAGER: ${{ inputs.package-manager }}
+        run: |
+          if [ -n "$INSTALL_COMMAND" ]; then
+            eval "$INSTALL_COMMAND"
+          elif [ "$PACKAGE_MANAGER" = "pnpm" ]; then
+            pnpm install --frozen-lockfile
+          else
+            npm ci
+          fi
+
+      - name: Verify
+        id: verify
+        run: ${{ inputs.verify-command }}
+
+      - name: Job summary
+        if: always()
+        env:
+          OUTCOME: ${{ steps.verify.outcome }}
+          NODE: ${{ matrix.node-version }}
+          MANAGER: ${{ inputs.package-manager }}
+        run: |
+          echo "| node | package manager | verify |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| $NODE | $MANAGER | $OUTCOME |" >> "$GITHUB_STEP_SUMMARY"

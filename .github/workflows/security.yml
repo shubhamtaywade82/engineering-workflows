@@ -1,0 +1,67 @@
+# Reusable security checks: CodeQL static analysis, and dependency review on pull requests. The caller owns the
+# triggers. This file declares only workflow_call. It never uses pull_request_target.
+# Contract: docs/CONTRACTS.md, section D.
+#
+# Note: CodeQL needs security-events: write, which a pull request from a fork does not receive. CodeQL still
+# runs on the caller's push events, and a fork pull request gets the dependency review only.
+
+name: Reusable security
+
+on:
+  workflow_call:
+    inputs:
+      codeql-languages:
+        description: 'CodeQL language, for example javascript-typescript or python. Empty skips CodeQL'
+        required: false
+        default: 'javascript-typescript'
+        type: string
+      codeql-build-mode:
+        description: 'CodeQL build mode. none suits interpreted languages'
+        required: false
+        default: 'none'
+        type: string
+      dependency-review:
+        description: 'Run dependency review on pull requests'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  codeql:
+    name: CodeQL (${{ inputs.codeql-languages }})
+    if: inputs.codeql-languages != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out the commit under test
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Initialise CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ inputs.codeql-languages }}
+          build-mode: ${{ inputs.codeql-build-mode }}
+
+      - name: Analyse
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: '/language:${{ inputs.codeql-languages }}'
+
+  dependency-review:
+    name: dependency review
+    if: inputs.dependency-review && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@v4

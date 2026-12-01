@@ -1,0 +1,81 @@
+# Reusable Ruby CI, generalised from ruby-agent-skills' reusable-ruby-ci.yml. The repository's own workflow
+# owns the triggers and calls this file. Each check is a command the caller supplies; an empty command skips
+# that check. The job fails if both lint and test are empty, so it cannot pass by checking nothing.
+# Contract: docs/CONTRACTS.md, section C.
+
+name: Reusable Ruby CI
+
+on:
+  workflow_call:
+    inputs:
+      ruby-version:
+        description: 'Ruby version to install and run against'
+        required: false
+        default: '3.3'
+        type: string
+      working-directory:
+        description: 'Directory that holds the Gemfile'
+        required: false
+        default: '.'
+        type: string
+      lint-command:
+        description: 'Lint command. Empty skips linting'
+        required: false
+        default: 'bundle exec rubocop'
+        type: string
+      test-command:
+        description: 'Test command. Empty skips the test step'
+        required: false
+        default: 'bundle exec rake test'
+        type: string
+      bundler-audit:
+        description: 'Run bundler-audit against the lockfile'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: lint and test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Refuse a job that checks nothing
+        if: inputs.lint-command == '' && inputs.test-command == ''
+        run: |
+          echo "::error::lint-command and test-command are both empty; the job would check nothing"
+          exit 1
+
+      - name: Check out the commit under test
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ inputs.ruby-version }}
+          bundler-cache: true
+
+      - name: Lint
+        if: inputs.lint-command != ''
+        env:
+          LINT_COMMAND: ${{ inputs.lint-command }}
+        run: bash -c "$LINT_COMMAND"
+
+      - name: Test
+        if: inputs.test-command != ''
+        env:
+          TEST_COMMAND: ${{ inputs.test-command }}
+        run: bash -c "$TEST_COMMAND"
+
+      - name: bundler-audit
+        if: inputs.bundler-audit
+        run: |
+          gem install bundler-audit --no-document
+          bundle-audit check --update
