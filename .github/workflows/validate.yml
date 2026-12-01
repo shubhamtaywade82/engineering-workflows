@@ -1,0 +1,33 @@
+# Validates this repository's workflows against docs/CONTRACTS.md on every pull request and push to main.
+# Read-only: no credentials, no write permissions.
+
+name: Validate workflows
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate workflows
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the commit under test
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Install PyYAML
+        run: python -m pip install --disable-pip-version-check pyyaml==6.0.2
+
+      - name: Validate the shared workflows
+        run: python scripts/validate-workflows.py

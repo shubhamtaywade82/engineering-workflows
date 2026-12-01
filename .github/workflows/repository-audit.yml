@@ -1,0 +1,77 @@
+# Read-only governance and security audit across the repositories listed in REPOS. It writes one table to the job
+# summary and changes nothing. Contract: docs/CONTRACTS.md, section E.
+#
+# Credential: AUDIT_TOKEN, a fine-grained personal access token with read-only access to the listed repositories
+# (Metadata, Contents, Administration: read, Secret scanning alerts: read where present). The default GITHUB_TOKEN
+# only sees this repository, so the audit refuses to run without AUDIT_TOKEN rather than report a partial picture.
+
+name: Repository audit
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # Monday 06:00 UTC
+  workflow_dispatch:
+    inputs:
+      repos:
+        description: 'JSON array of owner/name repositories to audit'
+        required: false
+        default: '["shubhamtaywade82/ollama-sdk","shubhamtaywade82/agentic-sdlc-kit","shubhamtaywade82/ci-agent","shubhamtaywade82/nexum","shubhamtaywade82/agent-runtime","shubhamtaywade82/npm-release-kit","shubhamtaywade82/ruby-agent-skills","shubhamtaywade82/node-agent-skills","shubhamtaywade82/react-agent-skills","shubhamtaywade82/binance-sdk","shubhamtaywade82/coindcx-sdk","shubhamtaywade82/dhanhq-sdk","shubhamtaywade82/contractful-ts","shubhamtaywade82/claude-config","shubhamtaywade82/agentic-mods"]'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Refuse without the audit credential
+        env:
+          AUDIT_TOKEN: ${{ secrets.AUDIT_TOKEN }}
+        run: |
+          if [ -z "$AUDIT_TOKEN" ]; then
+            echo "::error::AUDIT_TOKEN is not set; the audit cannot read the listed repositories"
+            exit 1
+          fi
+
+      - name: Write the governance table
+        env:
+          GH_TOKEN: ${{ secrets.AUDIT_TOKEN }}
+          REPOS: ${{ inputs.repos || '["shubhamtaywade82/ollama-sdk","shubhamtaywade82/agentic-sdlc-kit","shubhamtaywade82/ci-agent","shubhamtaywade82/nexum","shubhamtaywade82/agent-runtime","shubhamtaywade82/npm-release-kit","shubhamtaywade82/ruby-agent-skills","shubhamtaywade82/node-agent-skills","shubhamtaywade82/react-agent-skills","shubhamtaywade82/binance-sdk","shubhamtaywade82/coindcx-sdk","shubhamtaywade82/dhanhq-sdk","shubhamtaywade82/contractful-ts","shubhamtaywade82/claude-config","shubhamtaywade82/agentic-mods"]' }}
+        run: |
+          set -uo pipefail   # not -e: one failing probe must not hide the rest of the table
+
+          exists() {
+            if gh api "repos/$1/contents/$2" --jq .name >/dev/null 2>&1; then echo yes; else echo no; fi
+          }
+
+          {
+            echo "## Repository governance audit"
+            echo
+            echo "| repository | default branch | protection | dependabot.yml | CODEOWNERS | SECURITY.md | CodeQL file | secret scanning | Dependabot security updates | latest release |"
+            echo "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          while IFS= read -r full; do
+            meta=$(gh api "repos/$full" 2>/dev/null) || {
+              echo "| $full | unavailable | | | | | | | | |" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            }
+            branch=$(jq -r .default_branch <<<"$meta")
+            rulesets=$(gh api "repos/$full/rulesets" --jq 'length' 2>/dev/null || echo "?")
+            if gh api "repos/$full/branches/$branch/protection" >/dev/null 2>&1; then
+              classic="classic"
+            else
+              classic="none"
+            fi
+            protection="$classic, rulesets: $rulesets"
+            dependabot=$(exists "$full" .github/dependabot.yml)
+            codeowners=$( [ "$(exists "$full" .github/CODEOWNERS)" = yes ] || [ "$(exists "$full" CODEOWNERS)" = yes ] || [ "$(exists "$full" docs/CODEOWNERS)" = yes ] && echo yes || echo no )
+            security_md=$( [ "$(exists "$full" SECURITY.md)" = yes ] || [ "$(exists "$full" .github/SECURITY.md)" = yes ] && echo yes || echo no )
+            codeql=$(exists "$full" .github/workflows/codeql.yml)
+            secret=$(jq -r '.security_and_analysis.secret_scanning.status // "n/a"' <<<"$meta")
+            dep_security=$(jq -r '.security_and_analysis.dependabot_security_updates.status // "n/a"' <<<"$meta")
+            release=$(gh api "repos/$full/releases/latest" --jq .tag_name 2>/dev/null || echo none)
+            echo "| $full | $branch | $protection | $dependabot | $codeowners | $security_md | $codeql | $secret | $dep_security | $release |" >> "$GITHUB_STEP_SUMMARY"
+          done < <(jq -r '.[]' <<<"$REPOS")
