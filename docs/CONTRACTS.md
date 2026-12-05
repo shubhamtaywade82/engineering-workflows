@@ -36,9 +36,10 @@ Caller owns: triggers, concurrency group, path filters.
 | Input | Default | Meaning |
 |---|---|---|
 | `node-versions` | `["22","24"]` | JSON array, one matrix leg each |
-| `package-manager` | `npm` | `npm` or `pnpm` |
+| `package-manager` | `npm` | `npm`, `pnpm`, or `bun` |
 | `pnpm-version` | `""` | Required when `package-manager` is `pnpm` |
-| `install-command` | `""` | Empty uses `npm ci`, or `pnpm install --frozen-lockfile` |
+| `bun-version` | `latest` | Bun version when `package-manager` is `bun` |
+| `install-command` | `""` | Empty uses `npm ci`, or `pnpm`/`bun install --frozen-lockfile` |
 | `verify-command` | `npm test` | The one command that proves the change. Chain lint and typecheck with `&&` |
 | `working-directory` | `.` | Directory holding `package.json` |
 
