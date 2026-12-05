@@ -1,223 +1,110 @@
-# Reusable npm release, extracted from agentic-sdlc-kit's publish.yml. A caller that creates a release tag
-# calls this file. The publish job runs only in the environment the caller names, and it publishes the exact
-# tarballs that passed verification. It never rebuilds them.
+# Thin delegating wrapper. The sole npm publication authority is npm-release-kit
+# (ADR-ECO-004; plan sections B2/G2, ticket REL-003): this repository must not keep a second
+# publish implementation. This file contains no publication logic of its own; it maps its inputs
+# onto the pinned npm-release-kit reusable workflow and delegates.
 #
-# Jobs:
-#   verify          no id-token. Installs, runs the optional preflight and the verify command, packs, checksums
-#                   and uploads the tarballs.
-#   publish         id-token only, in the named environment. Downloads the tarballs, checks the checksums, and
-#                   runs npm publish --provenance. It checks out nothing and installs nothing.
-#   release-assets  contents: write only. Attaches the same verified tarballs to the GitHub release.
+# Pin: shubhamtaywade82/npm-release-kit/.github/workflows/npm-publish.yml @ 171d8cedb0e2c9786e96f83288db61cb5d79785e
+# (the reviewed immutable commit that tag v0.2.2 points to; verified by the drift check in
+# repository-audit.yml). kit-ref defaults to the same reviewed pin.
 #
-# Credentials: none. npm trusted publishing (OIDC) is the only way in. There is no npm token.
-# Open question (docs/CONTRACTS.md, section B): confirm the npm trusted-publisher setting accepts a publish that
-# runs inside this called workflow before any package adopts it.
+# The previous implementation (verify/publish/release-assets extracted from the Kit's
+# publish.yml) was removed by REL-003. Input migration notes are in docs/CONTRACTS.md section B.
+#
+# Open question (docs/CONTRACTS.md section B, plan REL-001): the publish job ultimately runs
+# inside npm-release-kit's reusable workflow, which this wrapper calls. The npm Trusted
+# Publisher for each package must name the TOP-LEVEL caller workflow file
+# (the trusted-workflow-file input) and accept the nested reusable-workflow arrangement.
+# Prove it with the canary/disposable package before any production package adopts this path.
+#
+# Credentials: none. npm trusted publishing (OIDC) is the only way in. The optional
+# NPM_READ_TOKEN secret is read-only and never used to publish.
 # Contract: docs/CONTRACTS.md, section B.
 
-name: Reusable npm release
+name: Reusable npm release (npm-release-kit)
 
 on:
   workflow_call:
     inputs:
-      tag:
-        description: 'Release tag to publish, vMAJOR.MINOR.PATCH'
-        required: true
+      ref:
+        description: 'Git tag, branch or commit to publish. Release Please callers pass tag_name; empty publishes the triggering commit'
+        required: false
+        default: ''
         type: string
-      resume:
-        description: 'Skip package versions already on npm, to finish a half-finished publish'
+      dist-tag:
+        description: 'npm dist-tag (latest, next, beta, ...). A dist-tag cannot be a semantic version'
         required: false
-        default: false
-        type: boolean
-      environment-name:
-        description: 'GitHub environment the publish job runs in. Create it in the calling repository first'
+        default: 'latest'
+        type: string
+      package-directory:
+        description: 'Repository-relative directory containing the publishable package.json'
         required: false
-        default: npm-release
+        default: '.'
+        type: string
+      install-directory:
+        description: 'Repository-relative directory containing the lockfile/workspace root'
+        required: false
+        default: '.'
+        type: string
+      package-manager:
+        description: 'Dependency installer used by the repository (npm or pnpm)'
+        required: false
+        default: 'npm'
         type: string
       node-version:
-        description: 'Node.js version for the verify and publish jobs'
+        description: 'Node.js runtime for verification and publication (22.14+ or 24)'
         required: false
-        default: '22'
+        default: '24'
         type: string
-      pnpm-version:
-        description: 'pnpm version. Empty for an npm-only repository'
-        required: false
-        default: ''
-        type: string
-      npm-version:
-        description: 'npm version pinned for the publish job (trusted publishing needs npm 11.5 or later)'
-        required: false
-        default: '^11.21.0'
-        type: string
-      install-command:
-        description: 'Dependency install command'
-        required: false
-        default: 'pnpm install --frozen-lockfile'
-        type: string
-      preflight-command:
-        description: 'Optional release gate. Empty skips it. It must fail closed on a tag and version mismatch'
-        required: false
-        default: ''
-        type: string
-      verify-command:
-        description: 'The full verification to run before packing'
-        required: false
-        default: 'pnpm run verify'
-        type: string
-      pack-command:
-        description: 'Writes the release tarballs into ./release-tarballs, for example: npm pack --workspaces --pack-destination release-tarballs'
+      verify-script:
+        description: 'Required package.json script name run as the release quality gate (a script name, never a shell string)'
         required: true
         type: string
+      build-script:
+        description: 'Optional package.json build script name run after verification'
+        required: false
+        default: ''
+        type: string
+      expected-package-name:
+        description: 'Optional exact package name assertion, useful for monorepos'
+        required: false
+        default: ''
+        type: string
+      trusted-workflow-file:
+        description: 'Top-level caller workflow filename configured as the npm Trusted Publisher'
+        required: true
+        type: string
+      kit-ref:
+        description: 'npm-release-kit ref used for validators. Pin to a reviewed tag or SHA'
+        required: false
+        default: '171d8cedb0e2c9786e96f83288db61cb5d79785e'
+        type: string
+    secrets:
+      NPM_READ_TOKEN:
+        description: 'Optional read-only npm token for installing private dependencies. Never used to publish'
+        required: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: npm-release-${{ github.repository }}-${{ inputs.dist-tag }}
+  cancel-in-progress: false
+
 jobs:
-  verify:
-    name: verify ${{ inputs.tag }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-    steps:
-      - name: Check out the tag
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ inputs.tag }}
-          persist-credentials: false
-
-      - name: Set up pnpm
-        if: inputs.pnpm-version != ''
-        uses: pnpm/action-setup@5eea8caf49c844361c1e9ddc1324e179c54b58e9
-        with:
-          version: ${{ inputs.pnpm-version }}
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ inputs.node-version }}
-
-      - name: Install dependencies
-        env:
-          INSTALL_COMMAND: ${{ inputs.install-command }}
-        run: bash -c "$INSTALL_COMMAND"
-
-      - name: Release preflight
-        env:
-          PREFLIGHT_COMMAND: ${{ inputs.preflight-command }}
-          RELEASE_TAG: ${{ inputs.tag }}
-          RELEASE_RESUME: ${{ inputs.resume }}
-        run: |
-          if [ -n "$PREFLIGHT_COMMAND" ]; then
-            bash -c "$PREFLIGHT_COMMAND"
-          else
-            echo "No preflight configured; the tag and versions are not checked by this workflow."
-          fi
-
-      - name: Verify
-        env:
-          VERIFY_COMMAND: ${{ inputs.verify-command }}
-        run: bash -c "$VERIFY_COMMAND"
-
-      - name: Pack
-        env:
-          PACK_COMMAND: ${{ inputs.pack-command }}
-        run: bash -c "$PACK_COMMAND"
-
-      - name: Checksum the tarballs
-        run: |
-          set -euo pipefail
-          cd release-tarballs
-          shopt -s nullglob
-          tarballs=(*.tgz)
-          if [ "${#tarballs[@]}" -eq 0 ]; then
-            echo "::error::nothing was packed; refusing to publish"
-            exit 1
-          fi
-          sha256sum "${tarballs[@]}" > SHA256SUMS
-
-      - name: Upload verified tarballs
-        uses: actions/upload-artifact@v7
-        with:
-          name: npm-release-packages
-          path: release-tarballs/
-          if-no-files-found: error
-          retention-days: 1
-
-  publish:
-    name: publish ${{ inputs.tag }}
-    needs: verify
-    runs-on: ubuntu-latest
-    environment: ${{ inputs.environment-name }}
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      # No checkout and no install here: this job handles only the verified tarballs.
-      - name: Download verified tarballs
-        uses: actions/download-artifact@v8
-        with:
-          name: npm-release-packages
-          path: release-tarballs
-
-      - name: Verify tarball checksums
-        working-directory: release-tarballs
-        run: sha256sum --check SHA256SUMS
-
-      # No registry-url: setup-node writes an .npmrc placeholder that would shadow the OIDC credential.
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: ${{ inputs.node-version }}
-
-      - name: Pin npm for trusted publishing
-        env:
-          NPM_VERSION: ${{ inputs.npm-version }}
-        run: npm install -g "npm@$NPM_VERSION"
-
-      - name: Publish the verified tarballs (trusted publishing, with provenance)
-        working-directory: release-tarballs
-        env:
-          RESUME: ${{ inputs.resume }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          tarballs=(*.tgz)
-          if [ "${#tarballs[@]}" -eq 0 ]; then
-            echo "::error::no verified tarballs; refusing to publish"
-            exit 1
-          fi
-          for tarball in "${tarballs[@]}"; do
-            if [ "$RESUME" = "true" ]; then
-              spec=$(tar -xOzf "./$tarball" package/package.json | node -e 'const p=JSON.parse(require("fs").readFileSync(0,"utf8"));process.stdout.write(`${p.name}@${p.version}`)')
-              if [ "$(npm view "$spec" version 2>/dev/null)" = "${spec##*@}" ]; then
-                echo "skipping $spec (already on npm)"
-                continue
-              fi
-            fi
-            echo "publishing $tarball"
-            npm publish "./$tarball" --access public --provenance --ignore-scripts
-          done
-
-  release-assets:
-    name: attach tarballs to ${{ inputs.tag }}
-    needs: verify
-    runs-on: ubuntu-latest
-    # Independent of publish: a failed npm publish must not leave the release without installable files.
-    permissions:
-      contents: write
-    steps:
-      - name: Download verified tarballs
-        uses: actions/download-artifact@v8
-        with:
-          name: npm-release-packages
-          path: release-tarballs
-
-      - name: Verify tarball checksums
-        working-directory: release-tarballs
-        run: sha256sum --check SHA256SUMS
-
-      - name: Attach tarballs to the GitHub release
-        working-directory: release-tarballs
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.tag }}
-        run: gh release upload "$TAG" ./*.tgz SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+  npm-release:
+    name: Delegate to npm-release-kit
+    uses: shubhamtaywade82/npm-release-kit/.github/workflows/npm-publish.yml@171d8cedb0e2c9786e96f83288db61cb5d79785e
+    with:
+      ref: ${{ inputs.ref }}
+      dist-tag: ${{ inputs.dist-tag }}
+      package-directory: ${{ inputs.package-directory }}
+      install-directory: ${{ inputs.install-directory }}
+      package-manager: ${{ inputs.package-manager }}
+      node-version: ${{ inputs.node-version }}
+      verify-script: ${{ inputs.verify-script }}
+      build-script: ${{ inputs.build-script }}
+      expected-package-name: ${{ inputs.expected-package-name }}
+      trusted-workflow-file: ${{ inputs.trusted-workflow-file }}
+      kit-ref: ${{ inputs.kit-ref }}
+    secrets:
+      NPM_READ_TOKEN: ${{ secrets.NPM_READ_TOKEN }}

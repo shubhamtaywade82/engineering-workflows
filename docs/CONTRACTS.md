@@ -6,6 +6,11 @@ change to one is a breaking change: bump the caller's pinned ref, and do not edi
 
 Status: version 1, unreleased. Nothing has been run from a real caller yet. Section F lists what is not verified.
 
+Ownership context (ADR-ECO-001 / ADR-ECO-004 / ADR-ECO-005, ecosystem plan): this repository owns generic
+reusable Node/Ruby CI, security and governance workflows. npm publication is owned by `npm-release-kit` and is
+only delegated to here. The governance audit derives its scope from the canonical ecosystem registry
+(`agentic-sdlc-kit/ecosystem/registry.json`).
+
 ## Global rules
 
 1. **Explicit permissions.** Every workflow declares a top-level `permissions:` block. The only top-level grant is
@@ -17,8 +22,10 @@ Status: version 1, unreleased. Nothing has been run from a real caller yet. Sect
 4. **Fail closed.** No input skips a test, lint or typecheck. A step that cannot prove its claim exits non-zero.
 5. **Callers pass trusted input only.** Inputs are interpolated into `run:` steps, so a caller must never pass pull
    request titles, bodies, branch names or comments into an input.
-6. **Pinning.** A caller pins this repository by commit SHA. Actions are pinned by SHA where the SHA is known (see
-   Section F). Other actions use a major tag until each is pinned.
+6. **Pinning.** A caller pins this repository by commit SHA. Every third-party action used here is pinned to a
+   full commit SHA resolved from its major tag on 2026-12-05 (see Section F for the list and the update process).
+   Delegation to npm-release-kit is pinned to the reviewed immutable commit
+   `171d8cedb0e2c9786e96f83288db61cb5d79785e` (tag `v0.2.2`).
 7. **Repository policy stays in the repository.** A reusable workflow supplies common jobs. It does not decide
    branch protection, release approval or merge policy for the caller.
 
@@ -49,40 +56,56 @@ jobs:
       verify-command: npm run lint && npm run typecheck && npm test
 ```
 
-## B. `npm-release.yml`: npm release
+## B. `npm-release.yml`: npm release (delegates to npm-release-kit)
 
-Extracted from `agentic-sdlc-kit`'s `publish.yml`, which already separates verify, publish and release-assets.
+**This repository no longer contains an npm publication implementation** (ADR-ECO-004; plan tickets B2/G2/REL-003).
+The workflow is a thin delegating wrapper that maps its inputs onto the pinned npm-release-kit contract
+(`shubhamtaywade82/npm-release-kit/.github/workflows/npm-publish.yml@171d8cedb0e2c9786e96f83288db61cb5d79785e`,
+the reviewed immutable commit behind tag `v0.2.2`). The previous verify/publish/release-assets implementation
+extracted from the Kit's `publish.yml` was removed by REL-003.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `tag` | required | Release tag, `vMAJOR.MINOR.PATCH` |
-| `resume` | `false` | Skip package versions already on npm, to finish a half-finished publish |
-| `environment-name` | `npm-release` | GitHub environment the publish job runs in |
-| `node-version` | `22` | Node.js version |
-| `pnpm-version` | `""` | Empty for npm-only repositories |
-| `npm-version` | `^11.21.0` | npm pinned for trusted publishing |
-| `install-command` | `pnpm install --frozen-lockfile` | Dependency install |
-| `preflight-command` | `""` | Optional release gate. It must fail closed on a tag and version mismatch |
-| `verify-command` | `pnpm run verify` | Full verification before packing |
-| `pack-command` | required | Writes the tarballs into `./release-tarballs` |
+| `ref` | `''` | Git tag/branch/commit to publish; empty publishes the triggering commit |
+| `dist-tag` | `latest` | npm dist-tag; cannot be a semantic version |
+| `package-directory` | `.` | Directory with the publishable package.json |
+| `install-directory` | `.` | Directory with the lockfile/workspace root |
+| `package-manager` | `npm` | `npm` or `pnpm` |
+| `node-version` | `24` | Node for verification and publication (22.14+ or 24) |
+| `verify-script` | required | **package.json script name** run as the release gate (a script name, never a shell string) |
+| `build-script` | `''` | Optional package.json build script name |
+| `expected-package-name` | `''` | Optional exact package name assertion (monorepos) |
+| `trusted-workflow-file` | required | Top-level caller workflow filename configured as the npm Trusted Publisher |
+| `kit-ref` | the reviewed pin | npm-release-kit ref used for its validators |
 
-Jobs:
-- **`verify`:** `contents: read` only, with no `id-token`. Checks out the tag, runs the preflight and verification,
-  packs, writes `SHA256SUMS`, and uploads `npm-release-packages` for one day.
-- **`publish`:** `id-token: write` and `contents: read`, in the named environment. Downloads the artifact, checks the
-  checksums, and runs `npm publish --provenance --access public --ignore-scripts` for each tarball. It checks out
-  nothing and installs nothing.
-- **`release-assets`:** `contents: write`. Attaches the same tarballs and `SHA256SUMS` to the GitHub release, so a
-  failed npm publish still leaves installable files.
+- **Secrets:** `NPM_READ_TOKEN`, optional and read-only, for installing private dependencies. It is never used to
+  publish. **Permissions:** the wrapper declares `contents: read`; the called workflow's publish job requires
+  `id-token: write` — GitHub derives it from the caller's job context, and the caller must run the wrapper from a
+  workflow whose repository allows OIDC token generation.
+- **Caller prerequisites:** configure the npm Trusted Publisher for each package, naming the caller's top-level
+  workflow file as `trusted-workflow-file`.
+- **Migration from the removed implementation:** `tag` → `ref`; `verify-command` (a shell string) → `verify-script`
+  (a package.json script name); `pack-command` / `install-command` / `preflight-command` are gone (npm-release-kit
+  validates and packs the exact artifact itself); `environment-name` / `resume` are gone (npm-release-kit has no
+  GitHub environment gate and republish-skipping is handled by its own registry verification).
 
-- **Secrets:** none. Publishing uses npm trusted publishing (OIDC). There is no npm token in this workflow.
-- **Caller prerequisites:** create the environment named by `environment-name`, and configure the npm trusted
-  publisher for each package.
+**Open question, blocking production adoption (plan REL-001).** The publish job ultimately runs inside
+npm-release-kit's reusable workflow, which this wrapper calls. Confirm the npm trusted-publisher setting accepts
+that nested arrangement and that it names the top-level caller workflow file. Prove it with a disposable package
+(`npm-release-kit/canary` is the vehicle) before any production package adopts this path.
 
-**Open question, blocking adoption.** The publish job runs inside a called workflow. Confirm that npm's trusted-
-publisher setting accepts that job before any package moves to this contract. `agentic-sdlc-kit`'s `publish.yml` says
-it is called only by `release-please.yml`, so the setting may name that caller and not this file. Check with a dry run
-on a throwaway package.
+Caller example:
+
+```yaml
+jobs:
+  release:
+    uses: shubhamtaywade82/engineering-workflows/.github/workflows/npm-release.yml@<pinned-sha>
+    with:
+      dist-tag: latest
+      verify-script: verify:release
+      trusted-workflow-file: release.yml
+    secrets: inherit   # forwards the optional NPM_READ_TOKEN only
+```
 
 ## C. `ruby-ci.yml`: Ruby CI
 
@@ -117,23 +140,48 @@ file stay in `ruby-agent-skills`.
 **Adoption caveat.** A repository with CodeQL *default setup* enabled cannot also run this advanced configuration.
 GitHub rejects the upload. Disable default setup first, or do not call this section from that repository.
 
-## E. `repository-audit.yml`: governance audit
+## E. `repository-audit.yml`: governance audit (registry-driven)
 
-Not reusable. It runs on a Monday schedule in this repository and on `workflow_dispatch`, and writes a table to the job
-summary. It changes nothing.
+Not reusable. It runs on a Monday schedule in this repository and on `workflow_dispatch`, and writes a governance
+report to the job summary. It changes nothing.
 
-- **Credential:** `AUDIT_TOKEN`, a fine-grained personal access token with read-only access to the listed repositories.
-  The job refuses to run without it. The default token sees only this repository, so a run without it would show a
-  partial picture.
-- **Input:** `repos`, a JSON array of `owner/name`. The default is the 15 repositories in scope for this rollout.
+- **Scope:** derived from the canonical ecosystem registry, `agentic-sdlc-kit/ecosystem/registry.json`, read at the
+  `registry-ref` input ref (default `main`). Audit scope is the set of registry entries with `audit: true`.
+  There is no hard-coded repository array any more (plan A3 / ECO-003).
+- **Credential:** `AUDIT_TOKEN`, a fine-grained personal access token with read-only access to the registered
+  repositories (Metadata, Contents, Administration: read, secret-scanning alerts where present). The job refuses to
+  run without it: the default token sees only this repository, and partial visibility must never be presented as a
+  complete inventory.
+- **Input:** `registry-ref`, the ref of `agentic-sdlc-kit` to read the registry from. Point it at a feature branch
+  to preview that branch's proposed registry.
 - **Permissions:** `contents: read`.
+- **Hard failures:** missing `AUDIT_TOKEN`; unreachable/unparseable registry; a registered `audit: true`
+  repository that is missing or inaccessible; a registered distribution path that does not exist.
+- **Reported, not failures:** marker gaps (dependabot.yml, CODEOWNERS, SECURITY.md, CodeQL file, branch protection,
+  latest release), adoption status per the registry (`adopted` / `dogfood` / `partially-adopted` / `not-adopted` /
+  `blocked` / `archived` / `not-applicable`), confidence per entry, the registry's coverage statement, the coverage
+  denominator (registered / in-scope / reachable-and-audited), active account repositories missing from the
+  registry (for reconciliation; the registry records only the evidence-linked subset by design), and ecosystem
+  drift items (OPS-001):
+  - the Kit-to-Mod provenance pin (`agentic-mods/plugins/PROVENANCE.json` commit) must be a real Kit commit;
+  - the npm-release delegation pin used by this repository must exist on npm-release-kit;
+  - workflow `uses:` references in this repository must be pinned to full commit SHAs;
+  - reusable-workflow caller evidence from a code search (no callers yet is expected pre-adoption, and is reported
+    as drift, not as failure).
 
 ## F. Not verified
 
-- **Action tags.** Every action outside the kit's own workflows is pinned by a major tag, and the validator warns about
-  it. `actions/dependency-review-action@v4` and `ruby/setup-ruby@v1` have not been checked against a real run. The
-  kit's own `checkout`, `setup-node` and `pnpm/action-setup` pins are SHAs from `agentic-sdlc-kit`.
-- **npm trusted publishing through a called workflow** (Section B).
+- **Action pins (G3).** All third-party actions are pinned to full commit SHAs resolved from their major tags on
+  2026-12-05: `actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1` (v7),
+  `actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce` (v7),
+  `actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1` (v6),
+  `ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7` (v1.348.0),
+  `github/codeql-action@915412ff23e8b7659517e607487dbeae018f2934` (v4) and
+  `actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48` (v4.9.0). The pins have not been
+  checked against a real run; re-verify them at every release. An automated Dependabot-style update process for
+  these pins is future work (plan G3).
+- **npm trusted publishing through a called workflow** (Section B), including the nested (wrapper → npm-release-kit)
+  arrangement added by REL-003.
 - **Environments.** No in-scope repository uses a GitHub environment in a release workflow today. Create the
   environment before the first call. It is not verified that GitHub creates a missing environment automatically.
 - **CodeQL default setup coexistence** (Section D).
